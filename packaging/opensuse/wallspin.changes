@@ -1,4 +1,12 @@
 -------------------------------------------------------------------
+Mon Nov 30 14:50:00 UTC 2026 - Marko Zidarič <darkobas@gmail.com>
+
+- Update to 0.1.6:
+  * Boot/GDM login screen wallpaper export (clean, clockless image
+    in a public folder) and `wallspin login-setup` with automatic
+    re-apply across GNOME Shell updates
+
+-------------------------------------------------------------------
 Fri Nov 27 12:30:00 UTC 2026 - Marko Zidarič <darkobas@gmail.com>
 
 - Update to 0.1.5:
