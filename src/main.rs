@@ -3,6 +3,7 @@ mod clock;
 mod config;
 mod daemon;
 mod db;
+mod gdm;
 mod gnome;
 mod import;
 mod prefs;
@@ -78,6 +79,24 @@ enum Cmd {
     Shortcuts {
         #[arg(long)]
         remove: bool,
+    },
+    /// Set up boot/GDM login screen wallpaper (public folder, GDM theme, auto-reapply service)
+    LoginSetup {
+        /// Restore the stock GDM theme and remove the auto-reapply service
+        #[arg(long)]
+        remove: bool,
+        /// Internal: fast boot-time check called by wallspin-gdm.service
+        #[arg(long, hide = true)]
+        ensure: bool,
+        /// Internal: apply as root (re-exec target of pkexec)
+        #[arg(long, hide = true)]
+        apply: bool,
+        /// Internal: owner uid:gid for the public folder
+        #[arg(long, hide = true)]
+        user: Option<String>,
+        /// Public image path (defaults to lockscreen.login_path or /var/lib/wallspin/login.jpg)
+        #[arg(long)]
+        path: Option<PathBuf>,
     },
     /// Multi-monitor mode: each (different per monitor), same, span
     Monitors { mode: config::MonitorMode },
@@ -222,6 +241,41 @@ async fn run(cmd: Cmd) -> Result<()> {
                     println!("  {w}");
                 }
             }
+            Ok(())
+        }
+        Cmd::LoginSetup { remove, ensure, apply, user, path } => {
+            let exe = std::env::current_exe()?;
+            if remove {
+                let msg = gdm::remove(&exe)?;
+                println!("{msg}");
+                return Ok(());
+            }
+            if ensure {
+                let login_path = path.unwrap_or_else(|| PathBuf::from(config::DEFAULT_LOGIN_PATH));
+                let msg = gdm::ensure(&login_path)?;
+                println!("{msg}");
+                return Ok(());
+            }
+            if apply {
+                let login_path = path.unwrap_or_else(|| PathBuf::from(config::DEFAULT_LOGIN_PATH));
+                let owner = user.as_deref().map(gdm::parse_owner).transpose()?;
+                let msg = gdm::setup(&login_path, owner, &exe)?;
+                println!("{msg}");
+                return Ok(());
+            }
+            let mut cfg = Config::load()?;
+            let login_path = path.map(|p| config::expand(&p)).unwrap_or_else(|| cfg.lockscreen.effective_login_path());
+            let owner = user.as_deref().map(gdm::parse_owner).transpose()?;
+            let msg = gdm::setup(&login_path, owner, &exe)?;
+            println!("{msg}");
+            if cfg.lockscreen.login_mode == config::LoginMode::Off {
+                cfg.lockscreen.login_mode = config::LoginMode::Active;
+                if login_path != PathBuf::from(config::DEFAULT_LOGIN_PATH) {
+                    cfg.lockscreen.login_path = Some(login_path);
+                }
+                cfg.save()?;
+            }
+            let _ = call("Reload", &()).await;
             Ok(())
         }
         Cmd::Monitors { mode } => {

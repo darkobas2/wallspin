@@ -3,8 +3,8 @@
 //! Every change is applied immediately: the config is re-read from disk, modified, saved, and
 //! the daemon is told to reload. Re-reading first means we never clobber changes the daemon
 //! made itself (tray toggles, sources added from the tray).
-use crate::config::{ClockConfig, Config, LockMode, MonitorMode, Provider, Source, Wallhaven};
-use crate::{assets, daemon, gnome, providers};
+use crate::config::{ClockConfig, Config, LockMode, LoginMode, MonitorMode, Provider, Source, Wallhaven};
+use crate::{assets, daemon, gdm, gnome, providers};
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
 use std::cell::{Cell, RefCell};
@@ -475,6 +475,82 @@ fn page_wallpaper(s: &S, cfg: &Config) -> adw::PreferencesPage {
     g.add(&folder_row(s, "Lock images from", cfg.lockscreen.folder.clone(), "Favorites", move |p| {
         edit(&s2, |c| c.lockscreen.folder = Some(p))
     }));
+
+    let login_modes = [LoginMode::Off, LoginMode::Active, LoginMode::Favorite];
+    let s2 = s.clone();
+    g.add(&combo_row(
+        "Boot login screen (GDM)",
+        "Exports a clean (no clock) image to a public path readable before login",
+        &["Off", "Last active wallpaper", "Random favorite / lock image"],
+        login_modes.iter().position(|m| *m == cfg.lockscreen.login_mode).unwrap_or(0) as u32,
+        move |i| edit(&s2, |c| c.lockscreen.login_mode = login_modes[i as usize]),
+    ));
+
+    let login_path = cfg.lockscreen.effective_login_path();
+    let installed = gdm::is_installed(&login_path);
+    let gdm_row = adw::ActionRow::builder()
+        .title("GDM boot integration")
+        .subtitle(if installed {
+            "Active — auto-reapplied after GNOME updates"
+        } else {
+            "Not set up — creates public folder and patches GDM theme (asks for password once)"
+        })
+        .build();
+    let gdm_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let setup_btn = button(if installed { "Re-apply" } else { "Set up" }, if installed { &["flat"] } else { &["suggested-action"] });
+    let remove_btn = button("Remove", &["flat"]);
+    remove_btn.set_sensitive(installed);
+    gdm_box.append(&setup_btn);
+    gdm_box.append(&remove_btn);
+    gdm_row.add_suffix(&gdm_box);
+    g.add(&gdm_row);
+
+    for (btn, remove_flag) in [(&setup_btn, false), (&remove_btn, true)] {
+        let (s2, row2, setup2, remove2, path2) = (
+            s.clone(),
+            gdm_row.clone(),
+            setup_btn.clone(),
+            remove_btn.clone(),
+            login_path.clone(),
+        );
+        btn.connect_clicked(move |_| {
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("wallspin"));
+            let mut argv: Vec<&std::ffi::OsStr> = vec![exe.as_os_str(), std::ffi::OsStr::new("login-setup")];
+            if remove_flag {
+                argv.push(std::ffi::OsStr::new("--remove"));
+            }
+            let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE;
+            let Ok(proc) = gio::Subprocess::newv(&argv, flags) else { return };
+            let (s3, row3, setup3, remove3, path3, p2) =
+                (s2.clone(), row2.clone(), setup2.clone(), remove2.clone(), path2.clone(), proc.clone());
+            proc.communicate_utf8_async(None, None::<&gio::Cancellable>, move |res| {
+                let msg = res
+                    .ok()
+                    .and_then(|(out, _)| out)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
+                if p2.is_successful() {
+                    let now_on = gdm::is_installed(&path3);
+                    row3.set_subtitle(if now_on {
+                        "Active — auto-reapplied after GNOME updates"
+                    } else {
+                        "Not set up — creates public folder and patches GDM theme (asks for password once)"
+                    });
+                    setup3.set_label(if now_on { "Re-apply" } else { "Set up" });
+                    if now_on {
+                        setup3.remove_css_class("suggested-action");
+                    } else {
+                        setup3.add_css_class("suggested-action");
+                    }
+                    remove3.set_sensitive(now_on);
+                    toast(&s3, msg.as_deref().unwrap_or("Done"));
+                } else {
+                    toast(&s3, msg.as_deref().unwrap_or("GDM setup failed or cancelled"));
+                }
+            });
+        });
+    }
+
     page.add(&g);
     page
 }

@@ -222,6 +222,20 @@ pub fn render_to(mut img: RgbImage, layout: &Layout, clock: Option<(&Fonts, &Clo
     Ok(())
 }
 
+/// Render a single clean (clockless) image at `(w, h)` and write it atomically with `0644`
+/// permissions so a system greeter (GDM) can always read it.
+pub fn render_clean(src: &Path, w: u32, h: u32, out: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let img = load_cover(src, w, h)?;
+    let bytes = encode(&img, 90)?;
+    drop(img);
+    let tmp = PathBuf::from(format!("{}.tmp", out.display()));
+    std::fs::write(&tmp, &bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+    std::fs::rename(&tmp, out).with_context(|| format!("renaming {} -> {}", tmp.display(), out.display()))?;
+    Ok(())
+}
+
 fn draw_clock(img: &mut RgbImage, layout: &Layout, fonts: &Fonts, cfg: &ClockConfig) {
     let now = chrono::Local::now();
     let time = now.format(&cfg.time_format).to_string();

@@ -95,6 +95,13 @@ GNOME Shell ≥ 3.38 draws the lock screen from the **desktop** wallpaper (blurr
   (state persisted, restored on next start). Works on Wayland.
 - `"off"` — don't touch.
 
+For the **boot / GDM login screen** (before you log in, when `/home` isn't readable by `gdm`), set
+`lockscreen.login_mode = "active"` or `"favorite"` (or configure it in **Preferences → Wallpaper →
+Lock screen**) and run `wallspin login-setup` once. That creates `/var/lib/wallspin` owned by your
+user, exports a clean clockless `login.jpg` (`0644`), patches GDM's `#lockDialogGroup` theme to
+point at it, and installs `wallspin-gdm.service` so `gnome-shell` updates are re-patched
+automatically before GDM starts. Run `wallspin login-setup --remove` to undo.
+
 ## Files
 
 - config: `~/.config/wallspin/config.toml` (`wallspin config-path`)

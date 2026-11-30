@@ -110,13 +110,38 @@ pub enum LockMode {
     Off,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoginMode {
+    /// Don't export a boot/GDM login screen wallpaper.
+    #[default]
+    Off,
+    /// Export the active primary wallpaper (clean, without clock).
+    Active,
+    /// Export a random image from lockscreen.folder (default: Favorites, else normal pool).
+    Favorite,
+}
+
+pub const DEFAULT_LOGIN_PATH: &str = "/var/lib/wallspin/login.jpg";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LockConfig {
     pub mode: LockMode,
     /// Folder to pick lock images from; default: favorites, then the normal pool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// Boot/GDM login screen wallpaper export mode.
+    pub login_mode: LoginMode,
+    /// Public (world-readable) path for the boot/GDM login screen wallpaper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_path: Option<PathBuf>,
+}
+
+impl LockConfig {
+    pub fn effective_login_path(&self) -> PathBuf {
+        self.login_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_LOGIN_PATH))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -294,6 +319,7 @@ impl Config {
         cfg.favorites_folder = expand(&cfg.favorites_folder);
         cfg.copy_to = cfg.copy_to.as_deref().map(expand);
         cfg.lockscreen.folder = cfg.lockscreen.folder.as_deref().map(expand);
+        cfg.lockscreen.login_path = cfg.lockscreen.login_path.as_deref().map(expand);
         for s in &mut cfg.sources {
             if let Provider::Folder { path } = &mut s.provider {
                 *path = expand(path);
@@ -364,5 +390,12 @@ mod tests {
         let cfg: Config = toml::from_str("[clock]\nenabled = true\n").unwrap();
         assert!(cfg.clock.enabled);
         assert!(!cfg.clock.all_monitors);
+    }
+
+    #[test]
+    fn login_config_defaults_off_and_public_path() {
+        let cfg: Config = toml::from_str("[lockscreen]\nmode = \"separate\"\n").unwrap();
+        assert_eq!(cfg.lockscreen.login_mode, LoginMode::Off);
+        assert_eq!(cfg.lockscreen.effective_login_path(), PathBuf::from(DEFAULT_LOGIN_PATH));
     }
 }

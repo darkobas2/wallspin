@@ -1,7 +1,7 @@
 //! The daemon: a single actor owns all mutable state; everything else
 //! (D-Bus API, timers, tray, notifications, screensaver, downloader) talks to it
 //! through bounded channels. No shared locks, no per-request threads.
-use crate::config::{self, Config, LockMode, MonitorMode, Provider, Source, Wallhaven};
+use crate::config::{self, Config, LockMode, LoginMode, MonitorMode, Provider, Source, Wallhaven};
 use crate::db::Db;
 use crate::{clock, gnome, providers};
 use anyhow::{Context, Result};
@@ -321,6 +321,9 @@ impl Actor {
                 if old.clock != self.cfg.clock || old.monitors != self.cfg.monitors || old.display_mode != self.cfg.display_mode
                 {
                     self.rerender().await?;
+                } else if old.lockscreen != self.cfg.lockscreen && self.cfg.lockscreen.login_mode != LoginMode::Off {
+                    let primary = self.screens().await.rects[0];
+                    self.export_login_wallpaper(None, primary).await;
                 }
                 self.update_tray().await;
                 Ok("config reloaded".into())
@@ -718,7 +721,7 @@ impl Actor {
     fn status(&mut self) -> String {
         self.refresh_pool(false);
         let mut s = format!(
-            "current:  {}\nhistory:  {}/{}\npool:     {} images\nmonitors: {:?}\nclock:    {}\nlocked:   {}\nlock mode: {:?}\nsources:\n",
+            "current:  {}\nhistory:  {}/{}\npool:     {} images\nmonitors: {:?}\nclock:    {}\nlocked:   {}\nlock mode: {:?}\nboot login: {:?} ({})\nsources:\n",
             self.describe().replace('\n', "\n          "),
             self.pos + 1,
             self.hist.len(),
@@ -727,6 +730,8 @@ impl Actor {
             if self.clock_on() { "on" } else { "off" },
             self.locked,
             self.cfg.lockscreen.mode,
+            self.cfg.lockscreen.login_mode,
+            self.cfg.lockscreen.effective_login_path().display(),
         );
         for (i, src) in self.cfg.sources.iter().enumerate() {
             let n = providers::scan_dir(&self.cfg.source_dir(src)).len();
@@ -826,7 +831,54 @@ impl Actor {
         self.base = (slot == Slot::Desktop && clock_on).then(|| Arc::new(base));
         crate::trim_heap();
         let options = if mode == MonitorMode::Same { "zoom" } else { "spanned" };
-        self.set_gnome(&out, options).await
+        self.set_gnome(&out, options).await?;
+        if slot == Slot::Desktop && self.cfg.lockscreen.login_mode != LoginMode::Off {
+            self.export_login_wallpaper(frame.first().map(|p| p.as_path()), primary).await;
+        }
+        Ok(())
+    }
+
+    /// Export a clean (clockless, world-readable) image to the public boot/GDM login path.
+    async fn export_login_wallpaper(&mut self, active: Option<&Path>, primary: clock::Rect) {
+        let src = match self.cfg.lockscreen.login_mode {
+            LoginMode::Off => return,
+            LoginMode::Active => active.map(Path::to_path_buf).or_else(|| self.current()),
+            LoginMode::Favorite => {
+                let from_dir = self.cfg.lockscreen.folder.clone().unwrap_or_else(|| self.cfg.favorites_folder.clone());
+                let cands = providers::scan_dir(&from_dir);
+                let aspect = primary.w as f64 / primary.h as f64;
+                if !cands.is_empty() {
+                    let matching: Vec<&PathBuf> = cands
+                        .iter()
+                        .filter(|p| self.dims_of(p).is_some_and(|d| ((d.0 as f64 / d.1 as f64) / aspect - 1.0).abs() < 0.2))
+                        .collect();
+                    if !matching.is_empty() {
+                        Some(matching[rand::random_range(0..matching.len())].clone())
+                    } else {
+                        Some(cands[rand::random_range(0..cands.len())].clone())
+                    }
+                } else {
+                    self.pick(&[], Some(aspect))
+                }
+            }
+        };
+        let Some(src) = src else { return };
+        let dest = self.cfg.lockscreen.effective_login_path();
+        if let Some(parent) = dest.parent()
+            && !parent.exists()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            warn!("login wallpaper ({}): {e} — run `wallspin login-setup` to prepare the public folder", dest.display());
+            return;
+        }
+        let (src2, dest2) = (src.clone(), dest.clone());
+        let res = tokio::task::spawn_blocking(move || clock::render_clean(&src2, primary.w, primary.h, &dest2)).await;
+        match res {
+            Ok(Ok(())) => info!("login wallpaper: {} -> {}", src.display(), dest.display()),
+            Ok(Err(e)) => warn!("login wallpaper ({}): {e:#} — run `wallspin login-setup` to prepare the public folder", dest.display()),
+            Err(e) => warn!("login wallpaper task failed: {e}"),
+        }
+        crate::trim_heap();
     }
 
     async fn set_gnome(&mut self, target: &Path, options: &str) -> Result<()> {
