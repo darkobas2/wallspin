@@ -193,7 +193,31 @@ fn prepare_dir(login_path: &Path, owner: Option<(u32, u32)>) -> Result<()> {
     Ok(())
 }
 
+/// Root-owned copy of the binary for the boot unit when wallspin runs from a home dir
+/// (e.g. `~/.cargo/bin`): SELinux denies init executing `user_home_t`, and a
+/// user-writable binary must not run as root anyway.
+const SERVICE_EXE: &str = "/usr/local/libexec/wallspin";
+
+fn service_exe(exe: &Path) -> Result<std::path::PathBuf> {
+    if exe.starts_with("/usr/") && !exe.starts_with("/usr/local/") {
+        return Ok(exe.to_path_buf());
+    }
+    let dest = Path::new(SERVICE_EXE);
+    if exe == dest {
+        return Ok(dest.to_path_buf());
+    }
+    let dir = dest.parent().context("SERVICE_EXE has no parent")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let stage = dir.join(".wallspin.tmp");
+    std::fs::copy(exe, &stage).with_context(|| format!("copying {} -> {}", exe.display(), stage.display()))?;
+    std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(&stage, dest)?;
+    restorecon(dest);
+    Ok(dest.to_path_buf())
+}
+
 fn install_service(exe: &Path, login_path: &Path) -> Result<()> {
+    let exe = service_exe(exe)?;
     let unit = format!(
         "[Unit]\n\
          Description=Ensure wallspin GDM login screen wallpaper theme\n\
@@ -283,6 +307,7 @@ pub fn remove(exe: &Path) -> Result<String> {
     if Path::new(SERVICE_PATH).exists() {
         let _ = std::fs::remove_file(SERVICE_PATH);
     }
+    let _ = std::fs::remove_file(SERVICE_EXE);
     let _ = Command::new("systemctl").args(["daemon-reload"]).status();
     let backup = Path::new(BACKUP_PATH);
     let gres = Path::new(GRESOURCE_PATH);
