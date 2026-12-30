@@ -1,4 +1,13 @@
 -------------------------------------------------------------------
+Wed Dec 30 17:49:23 UTC 2026 - Marko Zidarič <darkobas@gmail.com>
+
+- Update to 0.1.7:
+  * login-setup: run wallspin-gdm.service from a root-owned copy in
+    /usr/local/libexec when the binary lives in a home directory, so
+    the GDM theme is re-applied after GNOME Shell updates on SELinux
+    systems (it failed with 203/EXEC before)
+
+-------------------------------------------------------------------
 Mon Nov 30 14:50:00 UTC 2026 - Marko Zidarič <darkobas@gmail.com>
 
 - Update to 0.1.6:
